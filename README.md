@@ -39,7 +39,7 @@ apt-get update && apt-get install -y openssh-client openssl ca-certificates
 ### 1. Install
 Clone the repository and run `install.sh` as root:
 ```sh
-git clone https://github.com/your-org/wildcard-cert-retrieve.git
+git clone https://github.com/gpocali/wildcard-cert-retrieve.git
 cd wildcard-cert-retrieve
 sudo sh install.sh
 ```
