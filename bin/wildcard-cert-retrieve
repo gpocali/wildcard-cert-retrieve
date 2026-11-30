@@ -1,0 +1,454 @@
+#!/bin/sh
+# ==============================================================================
+# wildcard-cert-retrieve - Retrieve wildcard SSL certificates from pfSense
+# ==============================================================================
+
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -f "/usr/local/lib/wildcard-cert-retrieve/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "/usr/local/lib/wildcard-cert-retrieve/common.sh"
+elif [ -f "${SCRIPT_DIR}/../lib/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "${SCRIPT_DIR}/../lib/common.sh"
+else
+    printf '[ERROR] Cannot locate common.sh library.\n' >&2
+    exit 1
+fi
+
+# ------------------------------------------------------------------------------
+# Usage / Help
+# ------------------------------------------------------------------------------
+usage() {
+    cat <<EOF
+wildcard-cert-retrieve v${WCR_VERSION}
+Retrieve wildcard SSL certificates from a pfSense ACME host over SSH/SCP.
+
+Usage:
+  wildcard-cert-retrieve [OPTIONS]
+
+Options:
+  -c, --config <path>   Use an alternate configuration file
+                        (default: ${WCR_CONFIG_FILE})
+  -f, --force           Always run post-download commands even if cert unchanged
+  -n, --dry-run         Show actions without modifying files or running hooks
+      --test            Test SSH connection and certificate download to a temp file
+      --show-key        Display the SSH public key for pfSense configuration
+      --status          Display configuration, schedule, and certificate status
+      --setup           Launch interactive setup wizard (wildcard-cert-retrieve-setup)
+  -v, --version         Show version information
+  -h, --help            Show this help message
+
+Examples:
+  wildcard-cert-retrieve                Retrieve cert and run post-download hooks
+  wildcard-cert-retrieve --force        Retrieve cert and force service reload
+  wildcard-cert-retrieve --test         Verify pfSense SSH access and cert path
+  wildcard-cert-retrieve --status       Check schedule, last run, and cert expiry
+EOF
+}
+
+# ------------------------------------------------------------------------------
+# Helper Functions
+# ------------------------------------------------------------------------------
+has_default_route() {
+    if command -v ip >/dev/null 2>&1; then
+        ip route show default 2>/dev/null | grep -q . && return 0
+    fi
+    if command -v route >/dev/null 2>&1; then
+        route -n 2>/dev/null | grep -qE '^(0\.0\.0\.0|default)' && return 0
+        route 2>/dev/null | grep -q 'default' && return 0
+    fi
+    return 1
+}
+
+wait_for_network() {
+    _timeout="${NETWORK_WAIT_TIMEOUT:-60}"
+    if [ "$_timeout" -le 0 ] 2>/dev/null; then
+        return 0
+    fi
+    if has_default_route; then
+        return 0
+    fi
+    log_info "Waiting up to ${_timeout}s for default network route..."
+    _elapsed=0
+    while ! has_default_route; do
+        if [ "$_elapsed" -ge "$_timeout" ]; then
+            log_warn "Network route wait timed out after ${_timeout}s; proceeding anyway."
+            return 0
+        fi
+        sleep 1
+        _elapsed=$((_elapsed + 1))
+    done
+    log_info "Network is ready (after ${_elapsed}s)."
+}
+
+file_checksum() {
+    _f="$1"
+    if [ ! -f "$_f" ]; then
+        printf 'NONE'
+        return 0
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$_f" | awk '{print $1}'
+    elif command -v md5sum >/dev/null 2>&1; then
+        md5sum "$_f" | awk '{print $1}'
+    else
+        cksum "$_f" | awk '{print $1 ":" $2}'
+    fi
+}
+
+write_state() {
+    _status="$1"
+    _detail="$2"
+    _dir=$(dirname "$WCR_STATE_FILE")
+    if [ -d "$_dir" ] && [ -w "$_dir" ] || [ -w "$WCR_STATE_FILE" ]; then
+        cat > "$WCR_STATE_FILE" <<EOF
+LAST_RUN_TIME='$(_timestamp)'
+LAST_RUN_STATUS='${_status}'
+LAST_RUN_DETAIL='${_detail}'
+EOF
+    fi
+}
+
+inspect_certificate() {
+    _cert_file="$1"
+    if ! command -v openssl >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ ! -f "$_cert_file" ]; then
+        return 1
+    fi
+    _subj=$(openssl x509 -in "$_cert_file" -noout -subject 2>/dev/null | sed 's/^subject=//')
+    _exp=$(openssl x509 -in "$_cert_file" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+    if [ -n "$_exp" ]; then
+        log_info "Certificate verified: subject=${_subj:-unknown}, expires=${_exp}"
+        return 0
+    else
+        log_warn "File ${_cert_file} does not appear to contain a readable X.509 certificate."
+        return 1
+    fi
+}
+
+show_status() {
+    _init=$(detect_init_system)
+    _final_name="${OUT_NAME:-$CERT_NAME}"
+    _local_path="${LOCAL_DEST%/}/${_final_name}"
+
+    printf '==============================================================================\n'
+    printf '  wildcard-cert-retrieve v%s — Status\n' "$WCR_VERSION"
+    printf '==============================================================================\n'
+    printf '  Config file     : %s\n' "$CONFIG_PATH"
+    printf '  pfSense target  : %s@%s:%s (%s)\n' "$PF_USER" "$PF_HOST" "$PF_PORT" "$PF_REMOTE_DIR"
+    printf '  Certificate     : %s -> %s\n' "$CERT_NAME" "$_local_path"
+    [ -n "$CERT_SYMLINK" ] && printf '  Symlink         : %s -> %s\n' "$CERT_SYMLINK" "$_local_path"
+    printf '  SSH key         : %s (%s)\n' "$KEY_PATH" "$([ -f "$KEY_PATH" ] && printf 'present' || printf 'MISSING')"
+    printf '  Init system     : %s\n' "$_init"
+    printf '  Schedule        : %s\n' "$RENEWAL_SCHEDULE"
+    printf '  Run on startup  : %s\n' "$RUN_ON_STARTUP"
+    printf '  Post-download   : %s\n' "${POST_DOWNLOAD_CMD:-(none inline)}"
+    printf '  Post-hook file  : %s (%s)\n' "$WCR_POST_HOOK" "$([ -x "$WCR_POST_HOOK" ] && printf 'executable' || printf 'inactive')"
+    printf '  Log file        : %s\n' "$LOG_FILE"
+
+    if [ -f "$WCR_STATE_FILE" ]; then
+        # shellcheck disable=SC1090
+        . "$WCR_STATE_FILE"
+        printf '  Last run        : %s [%s] %s\n' "${LAST_RUN_TIME:-never}" "${LAST_RUN_STATUS:-unknown}" "${LAST_RUN_DETAIL:-}"
+    else
+        printf '  Last run        : never\n'
+    fi
+
+    if [ -f "$_local_path" ]; then
+        if command -v openssl >/dev/null 2>&1; then
+            _exp=$(openssl x509 -in "$_local_path" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+            _subj=$(openssl x509 -in "$_local_path" -noout -subject 2>/dev/null | sed 's/^subject=//')
+            printf '  Local cert      : present\n'
+            [ -n "$_subj" ] && printf '    Subject       : %s\n' "$_subj"
+            [ -n "$_exp" ]  && printf '    Expires       : %s\n' "$_exp"
+        else
+            printf '  Local cert      : present (install openssl to inspect expiry)\n'
+        fi
+    else
+        printf '  Local cert      : NOT FOUND\n'
+    fi
+
+    printf '==============================================================================\n'
+}
+
+scp_fetch_file() {
+    _remote_file="$1"
+    _local_tmp="$2"
+    _remote_full="${PF_REMOTE_DIR%/}/${_remote_file}"
+
+    # shellcheck disable=SC2086
+    scp -P "$PF_PORT" \
+        -i "$KEY_PATH" \
+        -o "BatchMode=yes" \
+        -o "ConnectTimeout=15" \
+        -o "UserKnownHostsFile=${KNOWN_HOSTS}" \
+        -o "StrictHostKeyChecking=yes" \
+        $SCP_EXTRA_OPTS \
+        "${PF_USER}@${PF_HOST}:${_remote_full}" \
+        "$_local_tmp"
+}
+
+run_test() {
+    log_info "Running connection & download test against ${PF_USER}@${PF_HOST}:${PF_PORT}..."
+    if [ ! -f "$KEY_PATH" ]; then
+        log_error "SSH key not found at ${KEY_PATH}. Run 'wildcard-cert-retrieve-setup' first."
+        exit 1
+    fi
+    add_known_host || true
+
+    _tmp_test="/tmp/wcr-test.$$"
+    rm -f "$_tmp_test"
+    if scp_fetch_file "$CERT_NAME" "$_tmp_test"; then
+        if [ -s "$_tmp_test" ]; then
+            log_success "Successfully downloaded ${PF_REMOTE_DIR%/}/${CERT_NAME} (test copy)."
+            inspect_certificate "$_tmp_test" || true
+            rm -f "$_tmp_test"
+            exit 0
+        else
+            log_error "Downloaded file was empty."
+            rm -f "$_tmp_test"
+            exit 1
+        fi
+    else
+        log_error "SCP test failed. Verify pfSense user, SSH key, host/port, and remote path."
+        rm -f "$_tmp_test"
+        exit 1
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Argument Parsing
+# ------------------------------------------------------------------------------
+CONFIG_PATH="$WCR_CONFIG_FILE"
+FORCE_HOOKS="false"
+DRY_RUN="false"
+ACTION="retrieve"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -c|--config)
+            if [ $# -lt 2 ]; then
+                log_error "Option $1 requires a file path."
+                exit 1
+            fi
+            CONFIG_PATH="$2"
+            shift 2
+            ;;
+        -f|--force)
+            FORCE_HOOKS="true"
+            shift
+            ;;
+        -n|--dry-run)
+            DRY_RUN="true"
+            shift
+            ;;
+        --test)
+            ACTION="test"
+            shift
+            ;;
+        --show-key)
+            ACTION="show-key"
+            shift
+            ;;
+        --status)
+            ACTION="status"
+            shift
+            ;;
+        --setup)
+            if command -v wildcard-cert-retrieve-setup >/dev/null 2>&1; then
+                exec wildcard-cert-retrieve-setup
+            elif [ -x "${SCRIPT_DIR}/wildcard-cert-retrieve-setup" ]; then
+                exec "${SCRIPT_DIR}/wildcard-cert-retrieve-setup"
+            else
+                log_error "wildcard-cert-retrieve-setup not found."
+                exit 1
+            fi
+            ;;
+        -v|--version)
+            printf 'wildcard-cert-retrieve %s\n' "$WCR_VERSION"
+            exit 0
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            log_error "Unknown option: $1 (use --help for usage)"
+            exit 1
+            ;;
+    esac
+done
+
+load_config "$CONFIG_PATH"
+
+case "$ACTION" in
+    show-key)
+        show_public_key
+        exit $?
+        ;;
+    status)
+        show_status
+        exit 0
+        ;;
+    test)
+        run_test
+        exit $?
+        ;;
+esac
+
+# ------------------------------------------------------------------------------
+# Main Certificate Retrieval Flow
+# ------------------------------------------------------------------------------
+log_info "=== Starting wildcard-cert-retrieve v${WCR_VERSION} ==="
+
+if [ ! -f "$CONFIG_PATH" ]; then
+    log_error "Configuration file not found at ${CONFIG_PATH}. Run 'wildcard-cert-retrieve-setup' first."
+    exit 1
+fi
+
+wait_for_network
+
+if [ "$UPDATE_CA_CERTS" = "true" ] && command -v update-ca-certificates >/dev/null 2>&1; then
+    if [ "$DRY_RUN" = "true" ]; then
+        log_info "[DRY-RUN] Would run update-ca-certificates"
+    else
+        log_info "Updating system CA certificates..."
+        update-ca-certificates >/dev/null 2>&1 || log_warn "update-ca-certificates returned non-zero."
+    fi
+fi
+
+if [ ! -f "$KEY_PATH" ]; then
+    log_error "SSH key not found at ${KEY_PATH}. Run 'wildcard-cert-retrieve-setup' to generate a key."
+    write_state "ERROR" "SSH key missing at ${KEY_PATH}"
+    exit 1
+fi
+
+FINAL_FILENAME="${OUT_NAME:-$CERT_NAME}"
+LOCAL_PATH="${LOCAL_DEST%/}/${FINAL_FILENAME}"
+
+if [ "$DRY_RUN" = "true" ]; then
+    log_info "[DRY-RUN] Source:      ${PF_USER}@${PF_HOST}:${PF_REMOTE_DIR%/}/${CERT_NAME} (port ${PF_PORT})"
+    log_info "[DRY-RUN] Destination: ${LOCAL_PATH} (mode ${CERT_MODE})"
+    [ -n "$EXTRA_CERT_FILES" ] && log_info "[DRY-RUN] Extra files: ${EXTRA_CERT_FILES}"
+    [ -n "$CERT_SYMLINK" ]     && log_info "[DRY-RUN] Symlink:     ${CERT_SYMLINK} -> ${LOCAL_PATH}"
+    [ -n "$POST_DOWNLOAD_CMD" ] && log_info "[DRY-RUN] Post cmd:    ${POST_DOWNLOAD_CMD}"
+    [ -x "$WCR_POST_HOOK" ]    && log_info "[DRY-RUN] Post hook:   ${WCR_POST_HOOK}"
+    exit 0
+fi
+
+add_known_host || true
+mkdir -p "$LOCAL_DEST"
+
+# Download primary certificate to temp file first (atomic replacement)
+OLD_SUM=$(file_checksum "$LOCAL_PATH")
+TMP_PRIMARY="${LOCAL_PATH}.tmp.$$"
+rm -f "$TMP_PRIMARY"
+
+log_info "Retrieving ${CERT_NAME} from ${PF_HOST}:${PF_PORT} -> ${LOCAL_PATH}..."
+if ! scp_fetch_file "$CERT_NAME" "$TMP_PRIMARY"; then
+    log_error "Failed to retrieve ${CERT_NAME} from ${PF_HOST}."
+    rm -f "$TMP_PRIMARY"
+    write_state "ERROR" "SCP failed for ${CERT_NAME}"
+    exit 1
+fi
+
+if [ ! -s "$TMP_PRIMARY" ]; then
+    log_error "Downloaded certificate ${CERT_NAME} is empty; aborting."
+    rm -f "$TMP_PRIMARY"
+    write_state "ERROR" "Downloaded file was empty"
+    exit 1
+fi
+
+if [ "$VERIFY_CERT" = "true" ]; then
+    inspect_certificate "$TMP_PRIMARY" || true
+fi
+
+NEW_SUM=$(file_checksum "$TMP_PRIMARY")
+CERT_CHANGED="false"
+if [ "$OLD_SUM" != "$NEW_SUM" ]; then
+    CERT_CHANGED="true"
+fi
+
+chmod "$CERT_MODE" "$TMP_PRIMARY"
+if [ -n "$CERT_OWNER" ]; then
+    chown "$CERT_OWNER" "$TMP_PRIMARY"
+fi
+mv "$TMP_PRIMARY" "$LOCAL_PATH"
+log_success "Saved primary certificate to ${LOCAL_PATH} (changed=${CERT_CHANGED})"
+
+# Download any additional certificate files
+if [ -n "$EXTRA_CERT_FILES" ]; then
+    for _extra in $EXTRA_CERT_FILES; do
+        _extra_dest="${LOCAL_DEST%/}/${_extra}"
+        _extra_tmp="${_extra_dest}.tmp.$$"
+        _extra_old=$(file_checksum "$_extra_dest")
+        log_info "Retrieving additional file ${_extra}..."
+        if scp_fetch_file "$_extra" "$_extra_tmp" && [ -s "$_extra_tmp" ]; then
+            _extra_new=$(file_checksum "$_extra_tmp")
+            [ "$_extra_old" != "$_extra_new" ] && CERT_CHANGED="true"
+            chmod "$CERT_MODE" "$_extra_tmp"
+            [ -n "$CERT_OWNER" ] && chown "$CERT_OWNER" "$_extra_tmp"
+            mv "$_extra_tmp" "$_extra_dest"
+            log_success "Saved ${_extra_dest}"
+        else
+            log_error "Failed to retrieve additional file ${_extra}."
+            rm -f "$_extra_tmp"
+            write_state "ERROR" "SCP failed for extra file ${_extra}"
+            exit 1
+        fi
+    done
+fi
+
+# Update optional symlink
+if [ -n "$CERT_SYMLINK" ]; then
+    _sym_dir=$(dirname "$CERT_SYMLINK")
+    mkdir -p "$_sym_dir"
+    ln -sf "$LOCAL_PATH" "$CERT_SYMLINK"
+    log_info "Updated symlink ${CERT_SYMLINK} -> ${LOCAL_PATH}"
+fi
+
+# Export variables for post-download commands & hook script
+export LOCAL_PATH LOCAL_DEST FINAL_FILENAME CERT_NAME CERT_SYMLINK CERT_CHANGED PF_HOST PF_USER
+
+# Run post-download actions
+SHOULD_RUN_HOOKS="true"
+if [ "$POST_HOOK_ON_CHANGE_ONLY" = "true" ] && [ "$CERT_CHANGED" != "true" ] && [ "$FORCE_HOOKS" != "true" ]; then
+    SHOULD_RUN_HOOKS="false"
+    log_info "Certificate unchanged and POST_HOOK_ON_CHANGE_ONLY=true; skipping post-download commands (use --force to override)."
+fi
+
+HOOK_RC=0
+if [ "$SHOULD_RUN_HOOKS" = "true" ]; then
+    if [ -n "$POST_DOWNLOAD_CMD" ]; then
+        log_info "Running POST_DOWNLOAD_CMD..."
+        if ! sh -c "$POST_DOWNLOAD_CMD"; then
+            log_error "POST_DOWNLOAD_CMD failed."
+            HOOK_RC=1
+        else
+            log_success "POST_DOWNLOAD_CMD completed successfully."
+        fi
+    fi
+
+    if [ -x "$WCR_POST_HOOK" ]; then
+        log_info "Running post-hook script (${WCR_POST_HOOK})..."
+        if ! "$WCR_POST_HOOK"; then
+            log_error "Post-hook script failed."
+            HOOK_RC=1
+        else
+            log_success "Post-hook script completed successfully."
+        fi
+    fi
+fi
+
+if [ "$HOOK_RC" -ne 0 ]; then
+    write_state "WARN" "Certificate downloaded, but post-download hook failed"
+    exit 1
+fi
+
+write_state "OK" "Retrieved ${FINAL_FILENAME} (changed=${CERT_CHANGED})"
+log_info "=== Finished wildcard-cert-retrieve ==="
+exit 0

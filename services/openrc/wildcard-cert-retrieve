@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+# OpenRC init script for wildcard-cert-retrieve (Alpine Linux)
+
+name="wildcard-cert-retrieve"
+description="Retrieve Wildcard SSL Certificate from pfSense on startup"
+
+depend() {
+    need net
+    after firewall
+}
+
+start() {
+    ebegin "Retrieving wildcard SSL certificate from pfSense"
+    /usr/local/bin/wildcard-cert-retrieve
+    eend $?
+}

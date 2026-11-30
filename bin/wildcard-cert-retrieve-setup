@@ -1,0 +1,201 @@
+#!/bin/sh
+# ==============================================================================
+# wildcard-cert-retrieve-setup - Interactive Setup & Configuration Wizard
+# ==============================================================================
+
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -f "/usr/local/lib/wildcard-cert-retrieve/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "/usr/local/lib/wildcard-cert-retrieve/common.sh"
+elif [ -f "${SCRIPT_DIR}/../lib/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "${SCRIPT_DIR}/../lib/common.sh"
+else
+    printf '[ERROR] Cannot locate common.sh library.\n' >&2
+    exit 1
+fi
+
+require_root
+
+# ------------------------------------------------------------------------------
+# Interactive Prompt Helpers
+# ------------------------------------------------------------------------------
+prompt_value() {
+    _label="$1"
+    _default="$2"
+    _varname="$3"
+    if [ -n "$_default" ]; then
+        printf '%s [%s]: ' "$_label" "$_default"
+    else
+        printf '%s: ' "$_label"
+    fi
+    IFS= read -r _input || _input=""
+    if [ -z "$_input" ]; then
+        eval "${_varname}=\$_default"
+    else
+        eval "${_varname}=\$_input"
+    fi
+}
+
+prompt_yes_no() {
+    _label="$1"
+    _default="$2" # true or false
+    if [ "$_default" = "true" ]; then
+        printf '%s [Y/n]: ' "$_label"
+    else
+        printf '%s [y/N]: ' "$_label"
+    fi
+    IFS= read -r _ans || _ans=""
+    case "$_ans" in
+        [Yy]|[Yy][Ee][Ss]) printf 'true' ;;
+        [Nn]|[Nn][Oo])     printf 'false' ;;
+        "")                printf '%s' "$_default" ;;
+        *)                 printf '%s' "$_default" ;;
+    esac
+}
+
+# ------------------------------------------------------------------------------
+# Main Setup Wizard
+# ------------------------------------------------------------------------------
+printf '\n'
+printf '==============================================================================\n'
+printf '  wildcard-cert-retrieve v%s — Interactive Setup\n' "$WCR_VERSION"
+printf '==============================================================================\n'
+printf 'Press Enter to keep the current/default value shown in [brackets].\n\n'
+
+load_config "$WCR_CONFIG_FILE"
+
+if [ -f "$WCR_CONFIG_FILE" ]; then
+    log_info "Loaded existing configuration from ${WCR_CONFIG_FILE}."
+else
+    log_info "Creating new configuration at ${WCR_CONFIG_FILE}."
+fi
+
+# --- Section 1: pfSense Connection ---
+printf '\n--- 1. pfSense Connection Settings ---\n'
+prompt_value "pfSense IP or Hostname" "$PF_HOST" PF_HOST
+prompt_value "pfSense SSH Port" "$PF_PORT" PF_PORT
+prompt_value "pfSense SSH Username" "$PF_USER" PF_USER
+prompt_value "Remote ACME certificate directory" "$PF_REMOTE_DIR" PF_REMOTE_DIR
+
+# --- Section 2: SSH Key Generation ---
+printf '\n--- 2. SSH Key Authentication ---\n'
+if [ -f "$KEY_PATH" ]; then
+    printf 'An SSH key already exists at: %s\n' "$KEY_PATH"
+    _regen=$(prompt_yes_no "Regenerate SSH key? (WARNING: replaces existing key)" "false")
+    if [ "$_regen" = "true" ]; then
+        prompt_value "SSH Key type (ed25519 or rsa)" "$KEY_TYPE" KEY_TYPE
+        KEY_PATH="${WCR_SSH_DIR}/id_${KEY_TYPE}_pfsense"
+        generate_ssh_key "true"
+    fi
+else
+    prompt_value "SSH Key type (ed25519 or rsa)" "$KEY_TYPE" KEY_TYPE
+    KEY_PATH="${WCR_SSH_DIR}/id_${KEY_TYPE}_pfsense"
+    generate_ssh_key "false"
+fi
+
+show_public_key
+
+printf 'Please ensure the public key above is added to user "%s" on pfSense (%s).\n' "$PF_USER" "$PF_HOST"
+AUTO_ACCEPT_HOSTKEY=$(prompt_yes_no "Automatically scan and trust pfSense SSH host key?" "$AUTO_ACCEPT_HOSTKEY")
+if [ "$AUTO_ACCEPT_HOSTKEY" = "true" ]; then
+    add_known_host || true
+fi
+
+# --- Section 3: Certificate & Save Locations ---
+printf '\n--- 3. Certificate & Save Locations ---\n'
+prompt_value "Remote certificate filename on pfSense" "$CERT_NAME" CERT_NAME
+prompt_value "Local output filename (leave empty to keep '${CERT_NAME}')" "$OUT_NAME" OUT_NAME
+prompt_value "Additional remote files (space-separated, optional)" "$EXTRA_CERT_FILES" EXTRA_CERT_FILES
+prompt_value "Local destination directory" "$LOCAL_DEST" LOCAL_DEST
+prompt_value "Optional symlink path (e.g. /etc/ssl/mini_httpd/server.pem)" "$CERT_SYMLINK" CERT_SYMLINK
+prompt_value "Certificate file permissions (chmod)" "$CERT_MODE" CERT_MODE
+prompt_value "Certificate owner:group (optional, e.g. root:ssl-cert)" "$CERT_OWNER" CERT_OWNER
+
+# --- Section 4: Post-Download Actions ---
+printf '\n--- 4. Post-Download Commands ---\n'
+printf 'These commands run ONLY after a successful certificate download.\n'
+printf 'Available variables: $LOCAL_PATH, $LOCAL_DEST, $FINAL_FILENAME, $CERT_NAME, $CERT_CHANGED\n'
+prompt_value "Post-download command (leave empty to use post-hook.sh or none)" "$POST_DOWNLOAD_CMD" POST_DOWNLOAD_CMD
+POST_HOOK_ON_CHANGE_ONLY=$(prompt_yes_no "Run post-download commands ONLY when certificate changes?" "$POST_HOOK_ON_CHANGE_ONLY")
+
+if [ -f "$WCR_POST_HOOK" ]; then
+    _edit_hook=$(prompt_yes_no "Edit advanced post-hook script (${WCR_POST_HOOK}) now?" "false")
+    if [ "$_edit_hook" = "true" ]; then
+        _editor="${EDITOR:-}"
+        if [ -z "$_editor" ]; then
+            if command -v nano >/dev/null 2>&1; then
+                _editor="nano"
+            elif command -v vi >/dev/null 2>&1; then
+                _editor="vi"
+            fi
+        fi
+        if [ -n "$_editor" ]; then
+            "$_editor" "$WCR_POST_HOOK"
+            chmod 700 "$WCR_POST_HOOK"
+        else
+            log_warn "No editor (nano/vi) found. Edit ${WCR_POST_HOOK} manually."
+        fi
+    fi
+fi
+
+# --- Section 5: Renewal Schedule & Startup ---
+printf '\n--- 5. Renewal Schedule & Startup ---\n'
+_init=$(detect_init_system)
+printf 'Detected init/service manager: %s\n' "$_init"
+printf 'Select renewal interval:\n'
+printf '  1) Daily     (every day at 03:00)\n'
+printf '  2) Weekly    (every Sunday at 03:00)\n'
+printf '  3) Bi-weekly (1st and 15th of month at 03:00)\n'
+printf '  4) Monthly   (1st of month at 03:00)\n'
+printf '  5) Custom    (enter cron or systemd OnCalendar schedule)\n'
+printf '  6) Disabled  (no periodic schedule)\n'
+printf 'Current schedule: %s\n' "$RENEWAL_SCHEDULE"
+printf 'Choose [1-6, Enter to keep "%s"]: ' "$RENEWAL_SCHEDULE"
+IFS= read -r _sched_choice || _sched_choice=""
+
+case "$_sched_choice" in
+    1) RENEWAL_SCHEDULE="daily" ;;
+    2) RENEWAL_SCHEDULE="weekly" ;;
+    3) RENEWAL_SCHEDULE="biweekly" ;;
+    4) RENEWAL_SCHEDULE="monthly" ;;
+    5)
+        RENEWAL_SCHEDULE="custom"
+        if [ "$_init" = "systemd" ]; then
+            prompt_value "Systemd OnCalendar expression" "$RENEWAL_CUSTOM_ONCALENDAR" RENEWAL_CUSTOM_ONCALENDAR
+        else
+            prompt_value "Cron schedule (5 fields, e.g. '0 3 * * 0')" "$RENEWAL_CUSTOM_CRON" RENEWAL_CUSTOM_CRON
+        fi
+        ;;
+    6) RENEWAL_SCHEDULE="disabled" ;;
+    "") ;;
+    *) log_warn "Invalid choice; keeping '${RENEWAL_SCHEDULE}'." ;;
+esac
+
+RUN_ON_STARTUP=$(prompt_yes_no "Retrieve certificate automatically on system startup?" "$RUN_ON_STARTUP")
+
+# --- Save & Apply ---
+printf '\n--- 6. Saving Configuration & Applying Services ---\n'
+save_config "$WCR_CONFIG_FILE"
+log_success "Configuration saved to ${WCR_CONFIG_FILE}"
+
+apply_schedule_and_startup
+
+# --- Optional Connection Test ---
+printf '\n'
+_run_test=$(prompt_yes_no "Run a connection test against pfSense now?" "true")
+if [ "$_run_test" = "true" ]; then
+    if command -v wildcard-cert-retrieve >/dev/null 2>&1; then
+        wildcard-cert-retrieve --test || true
+    elif [ -x "${SCRIPT_DIR}/wildcard-cert-retrieve" ]; then
+        "${SCRIPT_DIR}/wildcard-cert-retrieve" --test || true
+    fi
+fi
+
+printf '\nSetup complete! Useful commands:\n'
+printf '  wildcard-cert-retrieve          # Download certificate now\n'
+printf '  wildcard-cert-retrieve --status # View config, schedule & cert expiry\n'
+printf '  wildcard-cert-retrieve --show-key # Display SSH public key again\n'
+printf '  wildcard-cert-retrieve-setup    # Re-run this wizard anytime\n\n'

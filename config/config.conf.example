@@ -1,0 +1,96 @@
+# ==============================================================================
+# wildcard-cert-retrieve configuration example
+# Copy to /etc/wildcard-cert-retrieve/config.conf or run:
+#   wildcard-cert-retrieve-setup
+# ==============================================================================
+
+# --- pfSense Connection ---
+# Hostname or IP address of your pfSense router
+PF_HOST='192.168.1.1'
+
+# SSH port configured on pfSense
+PF_PORT='22'
+
+# Dedicated/chrooted SSH user created on pfSense for this machine
+PF_USER='cert-retrieve'
+
+# Remote directory on pfSense containing ACME certificates (default: /conf/acme)
+PF_REMOTE_DIR='/conf/acme'
+
+# --- Certificate Selection & Local Storage ---
+# Primary certificate filename on pfSense (e.g. domain.tld-Wildcard.all.pem)
+CERT_NAME='example.com-Wildcard.all.pem'
+
+# Desired local filename for primary certificate (leave empty to keep CERT_NAME)
+OUT_NAME=''
+
+# Optional space-separated list of additional files to fetch from PF_REMOTE_DIR
+# Example: EXTRA_CERT_FILES='example.com-Wildcard.key example.com-Wildcard.fullchain'
+EXTRA_CERT_FILES=''
+
+# Local directory where downloaded certificate(s) will be saved
+LOCAL_DEST='/etc/ssl/wildcard'
+
+# Optional symlink to create/update pointing to the primary certificate ($LOCAL_PATH)
+# Example: CERT_SYMLINK='/etc/ssl/mini_httpd/server.pem'
+CERT_SYMLINK=''
+
+# File permissions applied to downloaded certificate files
+CERT_MODE='0600'
+
+# Optional owner:group for downloaded certificate files (leave empty to keep default)
+# Example: CERT_OWNER='root:ssl-cert'
+CERT_OWNER=''
+
+# --- SSH Authentication ---
+# SSH key algorithm: ed25519 (recommended) or rsa (4096-bit)
+KEY_TYPE='ed25519'
+
+# Path to private SSH key used to authenticate with pfSense
+KEY_PATH='/etc/wildcard-cert-retrieve/ssh/id_ed25519_pfsense'
+
+# Path to known_hosts file used for host key verification
+KNOWN_HOSTS='/etc/wildcard-cert-retrieve/ssh/known_hosts'
+
+# Automatically add pfSense SSH host key to KNOWN_HOSTS if missing (true/false)
+AUTO_ACCEPT_HOSTKEY='true'
+
+# Optional extra SCP flags (e.g. '-O' for legacy SCP protocol on older servers)
+SCP_EXTRA_OPTS=''
+
+# --- Runtime Behavior ---
+# Seconds to wait for a default network route before giving up (0 to skip wait)
+NETWORK_WAIT_TIMEOUT='60'
+
+# Run update-ca-certificates before retrieval (true/false)
+UPDATE_CA_CERTS='false'
+
+# Verify downloaded certificate with openssl if installed (true/false)
+VERIFY_CERT='true'
+
+# --- Post-Download Actions ---
+# Shell command(s) to execute after a successful certificate download.
+# Available variables: $LOCAL_PATH, $LOCAL_DEST, $FINAL_FILENAME, $CERT_NAME, $CERT_CHANGED
+# Example (Alpine/mini_httpd): POST_DOWNLOAD_CMD='/etc/init.d/mini_httpd restart'
+# Example (systemd/nginx):     POST_DOWNLOAD_CMD='nginx -t && systemctl reload nginx'
+POST_DOWNLOAD_CMD=''
+
+# If 'true', only run POST_DOWNLOAD_CMD and post-hook.sh when certificate contents
+# actually changed (can always be overridden with --force).
+POST_HOOK_ON_CHANGE_ONLY='false'
+
+# --- Scheduling & Startup ---
+# Renewal schedule preset: daily | weekly | biweekly | monthly | custom | disabled
+RENEWAL_SCHEDULE='weekly'
+
+# Used when RENEWAL_SCHEDULE='custom' on OpenRC / cron systems
+RENEWAL_CUSTOM_CRON='0 3 * * 0'
+
+# Used when RENEWAL_SCHEDULE='custom' on systemd systems
+RENEWAL_CUSTOM_ONCALENDAR='Sun *-*-* 03:00:00'
+
+# Retrieve certificate automatically on system startup (true/false)
+RUN_ON_STARTUP='true'
+
+# --- Logging ---
+LOG_FILE='/var/log/wildcard-cert-retrieve.log'

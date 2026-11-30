@@ -1,0 +1,17 @@
+
+------------------------------------------------------------------------------
+ Wildcard SSL Certificate Retrieval (wildcard-cert-retrieve)
+------------------------------------------------------------------------------
+ Commands:
+   wildcard-cert-retrieve            Retrieve cert & run post-download hooks
+   wildcard-cert-retrieve --status   Show config, schedule & cert expiration
+   wildcard-cert-retrieve --test     Test pfSense SSH/SCP connectivity
+   wildcard-cert-retrieve --show-key Display SSH public key for pfSense
+   wildcard-cert-retrieve-setup      Interactive setup / edit configuration
+
+ Key Paths:
+   Config    : /etc/wildcard-cert-retrieve/config.conf
+   Post-Hook : /etc/wildcard-cert-retrieve/post-hook.sh
+   SSH Keys  : /etc/wildcard-cert-retrieve/ssh/
+   Log File  : /var/log/wildcard-cert-retrieve.log
+------------------------------------------------------------------------------

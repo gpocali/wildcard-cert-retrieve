@@ -1,0 +1,47 @@
+#!/bin/sh
+# Dynamic MOTD addendum for wildcard-cert-retrieve (/etc/update-motd.d/)
+
+WCR_CONFIG="/etc/wildcard-cert-retrieve/config.conf"
+WCR_STATE="/etc/wildcard-cert-retrieve/last-run.state"
+
+_sched="unconfigured"
+_dest="/etc/ssl/wildcard"
+_last="never"
+
+if [ -f "$WCR_CONFIG" ]; then
+    # shellcheck disable=SC1090
+    . "$WCR_CONFIG" 2>/dev/null || true
+    _sched="${RENEWAL_SCHEDULE:-weekly} (startup: ${RUN_ON_STARTUP:-true})"
+    _dest="${LOCAL_DEST:-/etc/ssl/wildcard}"
+fi
+
+if [ -f "$WCR_STATE" ]; then
+    # shellcheck disable=SC1090
+    . "$WCR_STATE" 2>/dev/null || true
+    _last="${LAST_RUN_TIME:-unknown} [${LAST_RUN_STATUS:-?}]"
+fi
+
+cat <<EOF
+
+------------------------------------------------------------------------------
+ Wildcard SSL Certificate Retrieval (wildcard-cert-retrieve)
+------------------------------------------------------------------------------
+ Commands:
+   wildcard-cert-retrieve          Retrieve cert & run post-download hooks
+   wildcard-cert-retrieve --status Show config, schedule & cert expiration
+   wildcard-cert-retrieve --test   Test pfSense SSH/SCP connectivity
+   wildcard-cert-retrieve --show-key Display SSH public key for pfSense
+   wildcard-cert-retrieve-setup    Interactive setup / edit configuration
+
+ Key Paths:
+   Config    : /etc/wildcard-cert-retrieve/config.conf
+   Post-Hook : /etc/wildcard-cert-retrieve/post-hook.sh
+   SSH Keys  : /etc/wildcard-cert-retrieve/ssh/
+   Cert Dest : ${_dest}
+   Log File  : /var/log/wildcard-cert-retrieve.log
+
+ Status:
+   Schedule  : ${_sched}
+   Last Run  : ${_last}
+------------------------------------------------------------------------------
+EOF

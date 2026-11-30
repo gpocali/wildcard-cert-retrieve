@@ -1,0 +1,41 @@
+#!/bin/sh
+# ==============================================================================
+# wildcard-cert-retrieve post-download hook script
+# ==============================================================================
+# This script is executed automatically after a successful certificate download
+# (unless POST_HOOK_ON_CHANGE_ONLY='true' and the certificate did not change).
+#
+# It is NOT overwritten when running install.sh to update the package.
+#
+# Exported environment variables available here:
+#   LOCAL_PATH     - Full path to the downloaded primary certificate
+#   LOCAL_DEST     - Destination directory
+#   FINAL_FILENAME - Local filename of the primary certificate
+#   CERT_NAME      - Remote filename on pfSense
+#   CERT_SYMLINK   - Configured symlink path (if any)
+#   CERT_CHANGED   - 'true' if file checksum changed, 'false' otherwise
+#   PF_HOST        - pfSense hostname/IP
+#   PF_USER        - pfSense SSH user
+# ==============================================================================
+
+set -e
+
+# --- Examples (uncomment and adapt as needed) ---
+
+# Alpine Linux / mini_httpd:
+# ln -sf "$LOCAL_PATH" /etc/ssl/mini_httpd/server.pem
+# /etc/init.d/mini_httpd restart
+
+# Nginx (systemd):
+# nginx -t && systemctl reload nginx
+
+# Apache2 (systemd):
+# apache2ctl configtest && systemctl reload apache2
+
+# HAProxy (systemd):
+# haproxy -c -f /etc/haproxy/haproxy.cfg && systemctl reload haproxy
+
+# Docker container restart:
+# docker restart my-web-proxy
+
+exit 0

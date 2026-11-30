@@ -1,0 +1,11 @@
+[Unit]
+Description=Scheduled Wildcard SSL Certificate Retrieval from pfSense
+
+[Timer]
+OnCalendar=@ON_CALENDAR@
+Persistent=true
+RandomizedDelaySec=15m
+Unit=wildcard-cert-retrieve.service
+
+[Install]
+WantedBy=timers.target
