@@ -30,8 +30,9 @@ cat <<EOF
    wildcard-cert-retrieve          Retrieve cert & run post-download hooks
    wildcard-cert-retrieve --status Show config, schedule & cert expiration
    wildcard-cert-retrieve --test   Test pfSense SSH/SCP connectivity
-   wildcard-cert-retrieve --show-key Display SSH public key for pfSense
-   wildcard-cert-retrieve-setup    Interactive setup / edit configuration
+   wildcard-cert-retrieve --show-key     Display SSH public key for pfSense
+   wildcard-cert-retrieve --generate-key Generate/rotate SSH key (ed25519/rsa/ecdsa)
+   wildcard-cert-retrieve-setup          Interactive setup / edit configuration
 
  Key Paths:
    Config    : /etc/wildcard-cert-retrieve/config.conf

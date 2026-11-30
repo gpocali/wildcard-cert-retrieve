@@ -203,6 +203,33 @@ ensure_ssh_dir() {
     chmod 700 "$_ssh_dir"
 }
 
+validate_key_type() {
+    case "${1:-}" in
+        ed25519|rsa|ecdsa) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+prompt_key_type() {
+    _cur="${1:-ed25519}"
+    printf 'Select SSH key type:\n' >&2
+    printf '  1) ed25519 (recommended, modern & fast)\n' >&2
+    printf '  2) rsa     (4096-bit, widest legacy compatibility)\n' >&2
+    printf '  3) ecdsa   (384-bit NIST P-384)\n' >&2
+    printf 'Choose [1-3, or type name; Enter to keep "%s"]: ' "$_cur" >&2
+    IFS= read -r _kt_choice || _kt_choice=""
+    case "$_kt_choice" in
+        1|ed25519) printf 'ed25519' ;;
+        2|rsa)     printf 'rsa' ;;
+        3|ecdsa)   printf 'ecdsa' ;;
+        "")        printf '%s' "$_cur" ;;
+        *)
+            log_warn "Unsupported key type '${_kt_choice}'; keeping '${_cur}'."
+            printf '%s' "$_cur"
+            ;;
+    esac
+}
+
 generate_ssh_key() {
     _force="${1:-false}"
     ensure_ssh_dir
@@ -210,6 +237,11 @@ generate_ssh_key() {
     if [ -f "$KEY_PATH" ] && [ "$_force" != "true" ]; then
         log_info "SSH key already exists at $KEY_PATH (preserving existing key)."
         return 0
+    fi
+
+    if ! validate_key_type "$KEY_TYPE"; then
+        log_error "Unsupported KEY_TYPE '${KEY_TYPE}'. Supported types: ed25519, rsa, ecdsa."
+        return 1
     fi
 
     if ! command -v ssh-keygen >/dev/null 2>&1; then
@@ -231,9 +263,8 @@ generate_ssh_key() {
         rsa)
             ssh-keygen -t rsa -b 4096 -f "$KEY_PATH" -N "" -C "$_comment" -q
             ;;
-        *)
-            log_warn "Unknown KEY_TYPE '$KEY_TYPE'; defaulting to ed25519."
-            ssh-keygen -t ed25519 -f "$KEY_PATH" -N "" -C "$_comment" -q
+        ecdsa)
+            ssh-keygen -t ecdsa -b 384 -f "$KEY_PATH" -N "" -C "$_comment" -q
             ;;
     esac
 

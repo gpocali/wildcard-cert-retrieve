@@ -83,15 +83,15 @@ prompt_value "Remote ACME certificate directory" "$PF_REMOTE_DIR" PF_REMOTE_DIR
 # --- Section 2: SSH Key Generation ---
 printf '\n--- 2. SSH Key Authentication ---\n'
 if [ -f "$KEY_PATH" ]; then
-    printf 'An SSH key already exists at: %s\n' "$KEY_PATH"
-    _regen=$(prompt_yes_no "Regenerate SSH key? (WARNING: replaces existing key)" "false")
+    printf 'An SSH key already exists at: %s (type: %s)\n' "$KEY_PATH" "$KEY_TYPE"
+    _regen=$(prompt_yes_no "Generate a new SSH key / change key type?" "false")
     if [ "$_regen" = "true" ]; then
-        prompt_value "SSH Key type (ed25519 or rsa)" "$KEY_TYPE" KEY_TYPE
+        KEY_TYPE=$(prompt_key_type "$KEY_TYPE")
         KEY_PATH="${WCR_SSH_DIR}/id_${KEY_TYPE}_pfsense"
         generate_ssh_key "true"
     fi
 else
-    prompt_value "SSH Key type (ed25519 or rsa)" "$KEY_TYPE" KEY_TYPE
+    KEY_TYPE=$(prompt_key_type "$KEY_TYPE")
     KEY_PATH="${WCR_SSH_DIR}/id_${KEY_TYPE}_pfsense"
     generate_ssh_key "false"
 fi

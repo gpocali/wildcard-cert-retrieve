@@ -43,7 +43,7 @@ CERT_MODE='0600'
 CERT_OWNER=''
 
 # --- SSH Authentication ---
-# SSH key algorithm: ed25519 (recommended) or rsa (4096-bit)
+# SSH key algorithm: ed25519 (recommended), rsa (4096-bit), or ecdsa (384-bit)
 KEY_TYPE='ed25519'
 
 # Path to private SSH key used to authenticate with pfSense

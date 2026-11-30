@@ -32,19 +32,26 @@ Options:
   -c, --config <path>   Use an alternate configuration file
                         (default: ${WCR_CONFIG_FILE})
   -f, --force           Always run post-download commands even if cert unchanged
+                        (with --generate-key: overwrite existing key without prompting)
   -n, --dry-run         Show actions without modifying files or running hooks
       --test            Test SSH connection and certificate download to a temp file
       --show-key        Display the SSH public key for pfSense configuration
+      --generate-key [type]
+                        Generate a new SSH key (types: ed25519, rsa, ecdsa)
+                        Prompts for type if omitted; updates config & prints public key
+      --key-type <type> Specify key type for --generate-key (ed25519, rsa, ecdsa)
       --status          Display configuration, schedule, and certificate status
       --setup           Launch interactive setup wizard (wildcard-cert-retrieve-setup)
   -v, --version         Show version information
   -h, --help            Show this help message
 
 Examples:
-  wildcard-cert-retrieve                Retrieve cert and run post-download hooks
-  wildcard-cert-retrieve --force        Retrieve cert and force service reload
-  wildcard-cert-retrieve --test         Verify pfSense SSH access and cert path
-  wildcard-cert-retrieve --status       Check schedule, last run, and cert expiry
+  wildcard-cert-retrieve                     Retrieve cert and run post-download hooks
+  wildcard-cert-retrieve --force             Retrieve cert and force service reload
+  wildcard-cert-retrieve --test              Verify pfSense SSH access and cert path
+  wildcard-cert-retrieve --generate-key      Interactively choose type & generate key
+  wildcard-cert-retrieve --generate-key rsa  Generate a new 4096-bit RSA key
+  wildcard-cert-retrieve --status            Check schedule, last run, and cert expiry
 EOF
 }
 
@@ -220,6 +227,61 @@ run_test() {
     fi
 }
 
+run_generate_key() {
+    require_root
+
+    _chosen_type="$REQUESTED_KEY_TYPE"
+    if [ -z "$_chosen_type" ]; then
+        if [ -t 0 ]; then
+            _chosen_type=$(prompt_key_type "${KEY_TYPE:-ed25519}")
+        else
+            _chosen_type="${KEY_TYPE:-ed25519}"
+        fi
+    fi
+
+    if ! validate_key_type "$_chosen_type"; then
+        log_error "Unsupported key type '${_chosen_type}'. Supported types: ed25519, rsa, ecdsa."
+        exit 1
+    fi
+
+    _old_key_path="$KEY_PATH"
+    _ssh_dir=$(dirname "${KEY_PATH:-${WCR_SSH_DIR}/id_ed25519_pfsense}")
+    _new_key_path="${_ssh_dir}/id_${_chosen_type}_pfsense"
+
+    if [ -f "$_new_key_path" ] && [ "$FORCE_HOOKS" != "true" ]; then
+        if [ -t 0 ]; then
+            printf 'An SSH key already exists at %s.\n' "$_new_key_path"
+            printf 'Overwrite it? (WARNING: you must update pfSense Authorized Keys) [y/N]: '
+            IFS= read -r _ans || _ans=""
+            case "$_ans" in
+                [Yy]|[Yy][Ee][Ss]) ;;
+                *)
+                    log_info "Aborted; existing key preserved at ${_new_key_path}."
+                    exit 0
+                    ;;
+            esac
+        else
+            log_error "Key already exists at ${_new_key_path}. Pass --force to overwrite non-interactively."
+            exit 1
+        fi
+    fi
+
+    KEY_TYPE="$_chosen_type"
+    KEY_PATH="$_new_key_path"
+    generate_ssh_key "true"
+
+    save_config "$CONFIG_PATH"
+    log_success "Updated ${CONFIG_PATH} (KEY_TYPE=${KEY_TYPE}, KEY_PATH=${KEY_PATH})"
+
+    if [ "$_old_key_path" != "$_new_key_path" ] && [ -f "$_old_key_path" ]; then
+        log_info "Previous key left intact at ${_old_key_path} (remove manually once pfSense is updated)."
+    fi
+
+    show_public_key
+    printf 'Remember to add the new public key above to user "%s" on pfSense (%s),\n' "$PF_USER" "$PF_HOST"
+    printf 'then test with: wildcard-cert-retrieve --test\n\n'
+}
+
 # ------------------------------------------------------------------------------
 # Argument Parsing
 # ------------------------------------------------------------------------------
@@ -227,6 +289,7 @@ CONFIG_PATH="$WCR_CONFIG_FILE"
 FORCE_HOOKS="false"
 DRY_RUN="false"
 ACTION="retrieve"
+REQUESTED_KEY_TYPE=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -253,6 +316,28 @@ while [ $# -gt 0 ]; do
         --show-key)
             ACTION="show-key"
             shift
+            ;;
+        --generate-key|--new-key)
+            ACTION="generate-key"
+            if [ $# -ge 2 ]; then
+                case "$2" in
+                    -*) shift ;;
+                    *)
+                        REQUESTED_KEY_TYPE="$2"
+                        shift 2
+                        ;;
+                esac
+            else
+                shift
+            fi
+            ;;
+        --key-type)
+            if [ $# -lt 2 ]; then
+                log_error "Option $1 requires a key type (ed25519, rsa, or ecdsa)."
+                exit 1
+            fi
+            REQUESTED_KEY_TYPE="$2"
+            shift 2
             ;;
         --status)
             ACTION="status"
@@ -288,6 +373,10 @@ load_config "$CONFIG_PATH"
 case "$ACTION" in
     show-key)
         show_public_key
+        exit $?
+        ;;
+    generate-key)
+        run_generate_key
         exit $?
         ;;
     status)

@@ -54,7 +54,7 @@ sudo wildcard-cert-retrieve-setup
 ```
 The setup wizard walks you through:
 - **pfSense connection**: host/IP, SSH port, SSH user, remote directory (`/conf/acme`).
-- **SSH key generation**: generates an `ed25519` or 4096-bit `rsa` key (preserving any existing key unless you choose to regenerate) and prints the public key to copy into pfSense.
+- **SSH key generation**: generates an `ed25519`, 4096-bit `rsa`, or 384-bit `ecdsa` key (preserving any existing key unless you choose to regenerate) and prints the public key to copy into pfSense.
 - **Certificate & storage paths**: remote filename, optional local rename, extra files, destination directory, optional symlink, file permissions, and owner.
 - **Post-download actions**: inline command(s) and/or `/etc/wildcard-cert-retrieve/post-hook.sh`, plus whether to run hooks on every download or only when the certificate changes.
 - **Renewal schedule & startup**: daily, weekly, bi-weekly, monthly, custom, or disabled, and whether to run automatically on system startup.
@@ -105,10 +105,12 @@ wildcard-cert-retrieve [OPTIONS]
 | :--- | :--- |
 | *(no flags)* | Download certificate(s), update symlink, and run post-download commands/hooks |
 | `-c, --config <path>` | Use an alternate configuration file (default: `/etc/wildcard-cert-retrieve/config.conf`) |
-| `-f, --force` | Run post-download commands/hooks even if `POST_HOOK_ON_CHANGE_ONLY='true'` and cert is unchanged |
+| `-f, --force` | Run post-download commands/hooks even if `POST_HOOK_ON_CHANGE_ONLY='true'` and cert is unchanged (with `--generate-key`: overwrite without prompting) |
 | `-n, --dry-run` | Show planned transfer, destination, and hooks without modifying files or running commands |
 | `--test` | Test SSH/SCP connectivity and verify remote certificate readability using a temporary file |
 | `--show-key` | Display the SSH public key for pasting into pfSense |
+| `--generate-key [type]` | Generate a new SSH key (`ed25519`, `rsa`, or `ecdsa`), update `config.conf`, and print the new public key. Prompts interactively if `type` is omitted. Alias: `--new-key` |
+| `--key-type <type>` | Specify the key type (`ed25519`, `rsa`, `ecdsa`) when using `--generate-key` |
 | `--status` | Print configuration summary, schedule, last run result, and local certificate subject/expiry |
 | `--setup` | Launch `wildcard-cert-retrieve-setup` |
 | `-v, --version` | Display version |
