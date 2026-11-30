@@ -88,9 +88,9 @@ Both `POST_DOWNLOAD_CMD` and `post-hook.sh` receive these exported environment v
 
 ### Alpine Linux with `mini_httpd` (Combined `.all.pem` + Symlink)
 ```sh
-PF_HOST='192.168.5.1'
+PF_HOST='192.168.1.1'
 PF_PORT='22'
-PF_USER='nvr-timelapse'
+PF_USER='internal-host-01'
 CERT_NAME='example.com-Wildcard.all.pem'
 LOCAL_DEST='/root/.lego/certificates'
 CERT_SYMLINK='/etc/ssl/mini_httpd/server.pem'
@@ -102,7 +102,7 @@ RUN_ON_STARTUP='true'
 
 ### Debian / Ubuntu with Nginx (Separate `.fullchain` + `.key`)
 ```sh
-PF_HOST='192.168.5.1'
+PF_HOST='192.168.1.1'
 PF_PORT='22'
 PF_USER='web-internal'
 CERT_NAME='example.com-Wildcard.fullchain'
