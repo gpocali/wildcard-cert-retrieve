@@ -191,7 +191,7 @@ LOG_FILE=$(_sh_quote "$LOG_FILE")
 EOF
 
     chmod 600 "$_tmp"
-    mv "$_tmp" "$_cfg"
+    mv -f "$_tmp" "$_cfg"
 }
 
 # ------------------------------------------------------------------------------
@@ -516,7 +516,7 @@ install_motd() {
                 cat "${_motd_src_dir}/motd-addendum.txt"
                 printf '%s\n' "$WCR_MOTD_END"
             } >> "$_tmp_motd"
-            mv "$_tmp_motd" "$_motd_file"
+            mv -f "$_tmp_motd" "$_motd_file"
             chmod 644 "$_motd_file"
             log_success "Updated MOTD addendum in /etc/motd"
         else
@@ -534,7 +534,7 @@ remove_motd() {
             $0 == e { skip=0; next }
             !skip { print }
         ' /etc/motd > "$_tmp_motd"
-        mv "$_tmp_motd" /etc/motd
+        mv -f "$_tmp_motd" /etc/motd
         chmod 644 /etc/motd
     fi
 }

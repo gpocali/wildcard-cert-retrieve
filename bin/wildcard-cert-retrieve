@@ -105,6 +105,63 @@ file_checksum() {
     fi
 }
 
+# Atomically replace destination path with temp file, overwriting any existing
+# regular file (even read-only) or symlink without prompting.
+replace_file_atomic() {
+    _src="$1"
+    _dst="$2"
+    if [ -d "$_dst" ] && [ ! -L "$_dst" ]; then
+        log_error "Destination ${_dst} is an existing directory; cannot overwrite with a file."
+        rm -f "$_src"
+        return 1
+    fi
+    if [ -L "$_dst" ] && [ -d "$_dst" ]; then
+        rm -f "$_dst"
+    fi
+    if ! mv -f "$_src" "$_dst"; then
+        log_error "Failed to overwrite destination ${_dst}."
+        rm -f "$_src"
+        return 1
+    fi
+    return 0
+}
+
+# Atomically create or replace a symlink, overwriting any existing regular file
+# (even read-only) or symlink at the destination without prompting.
+update_symlink_atomic() {
+    _target="$1"
+    _link="$2"
+
+    if [ "$_link" = "$_target" ]; then
+        log_warn "CERT_SYMLINK (${_link}) matches LOCAL_PATH; skipping symlink to avoid overwriting certificate."
+        return 0
+    fi
+    if [ -d "$_link" ] && [ ! -L "$_link" ]; then
+        log_error "Symlink destination ${_link} is an existing directory; cannot overwrite with a symlink."
+        return 1
+    fi
+
+    _sym_dir=$(dirname "$_link")
+    mkdir -p "$_sym_dir"
+
+    _tmp_sym="${_link}.tmp.$$"
+    rm -f "$_tmp_sym"
+    if ! ln -s "$_target" "$_tmp_sym"; then
+        log_error "Failed to create temporary symlink ${_tmp_sym} -> ${_target}."
+        rm -f "$_tmp_sym"
+        return 1
+    fi
+    if [ -L "$_link" ] && [ -d "$_link" ]; then
+        rm -f "$_link"
+    fi
+    if ! mv -f "$_tmp_sym" "$_link"; then
+        log_error "Failed to overwrite symlink destination ${_link}."
+        rm -f "$_tmp_sym"
+        return 1
+    fi
+    return 0
+}
+
 write_state() {
     _status="$1"
     _detail="$2"
@@ -466,7 +523,10 @@ chmod "$CERT_MODE" "$TMP_PRIMARY"
 if [ -n "$CERT_OWNER" ]; then
     chown "$CERT_OWNER" "$TMP_PRIMARY"
 fi
-mv "$TMP_PRIMARY" "$LOCAL_PATH"
+if ! replace_file_atomic "$TMP_PRIMARY" "$LOCAL_PATH"; then
+    write_state "ERROR" "Failed to overwrite ${LOCAL_PATH}"
+    exit 1
+fi
 log_success "Saved primary certificate to ${LOCAL_PATH} (changed=${CERT_CHANGED})"
 
 # Download any additional certificate files
@@ -475,13 +535,17 @@ if [ -n "$EXTRA_CERT_FILES" ]; then
         _extra_dest="${LOCAL_DEST%/}/${_extra}"
         _extra_tmp="${_extra_dest}.tmp.$$"
         _extra_old=$(file_checksum "$_extra_dest")
+        rm -f "$_extra_tmp"
         log_info "Retrieving additional file ${_extra}..."
         if scp_fetch_file "$_extra" "$_extra_tmp" && [ -s "$_extra_tmp" ]; then
             _extra_new=$(file_checksum "$_extra_tmp")
             [ "$_extra_old" != "$_extra_new" ] && CERT_CHANGED="true"
             chmod "$CERT_MODE" "$_extra_tmp"
             [ -n "$CERT_OWNER" ] && chown "$CERT_OWNER" "$_extra_tmp"
-            mv "$_extra_tmp" "$_extra_dest"
+            if ! replace_file_atomic "$_extra_tmp" "$_extra_dest"; then
+                write_state "ERROR" "Failed to overwrite extra file ${_extra_dest}"
+                exit 1
+            fi
             log_success "Saved ${_extra_dest}"
         else
             log_error "Failed to retrieve additional file ${_extra}."
@@ -492,12 +556,25 @@ if [ -n "$EXTRA_CERT_FILES" ]; then
     done
 fi
 
-# Update optional symlink
+# Update optional symlink (overwrites existing file or symlink at destination)
 if [ -n "$CERT_SYMLINK" ]; then
-    _sym_dir=$(dirname "$CERT_SYMLINK")
-    mkdir -p "$_sym_dir"
-    ln -sf "$LOCAL_PATH" "$CERT_SYMLINK"
-    log_info "Updated symlink ${CERT_SYMLINK} -> ${LOCAL_PATH}"
+    _sym_changed="false"
+    if [ ! -L "$CERT_SYMLINK" ]; then
+        _sym_changed="true"
+    elif command -v readlink >/dev/null 2>&1; then
+        _cur_target=$(readlink "$CERT_SYMLINK" 2>/dev/null || true)
+        [ "$_cur_target" != "$LOCAL_PATH" ] && _sym_changed="true"
+    fi
+    if ! update_symlink_atomic "$LOCAL_PATH" "$CERT_SYMLINK"; then
+        write_state "ERROR" "Failed to update symlink ${CERT_SYMLINK}"
+        exit 1
+    fi
+    if [ "$_sym_changed" = "true" ] && [ "$CERT_SYMLINK" != "$LOCAL_PATH" ]; then
+        CERT_CHANGED="true"
+    fi
+    if [ "$CERT_SYMLINK" != "$LOCAL_PATH" ]; then
+        log_info "Updated symlink ${CERT_SYMLINK} -> ${LOCAL_PATH}"
+    fi
 fi
 
 # Export variables for post-download commands & hook script
