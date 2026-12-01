@@ -303,7 +303,7 @@ add_known_host() {
     fi
 
     if [ "$AUTO_ACCEPT_HOSTKEY" != "true" ]; then
-        log_warn "Host $PF_HOST:$PF_PORT not in $KNOWN_HOSTS and AUTO_ACCEPT_HOSTKEY=false."
+        log_warn "Host $PF_HOST:$PF_PORT not in $KNOWN_HOSTS and AUTO_ACCEPT_HOSTKEY is not 'true' (current value: '${AUTO_ACCEPT_HOSTKEY}')."
         return 1
     fi
 

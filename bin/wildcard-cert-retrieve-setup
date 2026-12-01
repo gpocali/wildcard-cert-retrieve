@@ -43,9 +43,10 @@ prompt_yes_no() {
     _label="$1"
     _default="$2" # true or false
     if [ "$_default" = "true" ]; then
-        printf '%s [Y/n]: ' "$_label"
+        printf '%s [Y/n]: ' "$_label" >&2
     else
-        printf '%s [y/N]: ' "$_label"
+        _default="false"
+        printf '%s [y/N]: ' "$_label" >&2
     fi
     IFS= read -r _ans || _ans=""
     case "$_ans" in
